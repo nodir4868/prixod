@@ -128,6 +128,11 @@ input[type=date].inp{display:flex;align-items:center}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 4px 0;font-size:12px;color:var(--muted)}
 .legend i{display:inline-block;width:8px;height:8px;border-radius:4px;margin-right:6px}
 .legend .neg{background:var(--danger)}.legend .pos{background:var(--primary)}
+.tbox{width:52px;flex:none;text-align:center;line-height:1.15}
+.tbox b{display:block;font-size:17px;font-weight:800}
+.tbox span{font-size:11px;color:var(--muted);font-weight:600}
+.wd{display:inline-block;margin-top:3px;font-size:12px;font-weight:700;padding:2px 7px;border-radius:6px;background:var(--surface2);color:var(--muted)}
+.wd.other{background:var(--warn-soft);color:var(--warn)}
 .fv{font-size:18px;font-weight:800}
 .rt .fv{display:block;line-height:1.2}
 .fv.neg{color:var(--danger)}.fv.pos{color:var(--primary)}
@@ -233,6 +238,7 @@ input[type=date].inp{display:flex;align-items:center}
 <div id="home" class="screen hidden">
   <header class="top"><div class="top-in">
     <div class="ttl"><b>Prixod</b><span>Gektar ombori</span></div>
+    <button class="ib" id="hRecent" aria-label="Oxirgi kiritilganlar"><svg class="ico"><use href="#i-clock"/></svg></button>
     <button class="ib" id="hFarq" aria-label="Sklad va sborka farqi"><svg class="ico"><use href="#i-diff"/></svg></button>
     <button class="ib" id="hSearch" aria-label="Qidirish"><svg class="ico"><use href="#i-search"/></svg></button>
     <button class="ib" id="hSync" aria-label="Yangilash"><svg class="ico"><use href="#i-sync"/></svg></button>
@@ -261,6 +267,19 @@ input[type=date].inp{display:flex;align-items:center}
     <div class="list" id="rows"></div>
   </main>
   <button class="fab" id="fab2" aria-label="Yangi prixod"><svg class="ico"><use href="#i-plus"/></svg>Prixod</button>
+</div>
+
+<!-- Oxirgi kiritilganlar -->
+<div id="recent" class="screen hidden">
+  <header class="top"><div class="top-in back">
+    <button class="ib" data-back aria-label="Orqaga"><svg class="ico"><use href="#i-back"/></svg></button>
+    <div class="ttl"><b>Oxirgi kiritilganlar</b><span>Kiritilgan vaqti bo'yicha, yangisi tepada</span></div>
+    <button class="ib" id="rcSync" aria-label="Yangilash"><svg class="ico"><use href="#i-sync"/></svg></button>
+  </div></header>
+  <main class="wrap">
+    <div class="legend" style="margin-top:12px"><span><i style="background:var(--warn)"></i>sariq — prixod boshqa sanaga urilgan</span></div>
+    <div id="rcList"><div class="list" style="margin-top:12px"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div></div>
+  </main>
 </div>
 
 <!-- Farq: sklad ↔ sborka -->
@@ -371,7 +390,7 @@ const store={get(k,d){try{const v=localStorage.getItem(k);return v===null?d:JSON
 let PIN=store.get('pin',''),CAT={},CAT_N=0;
 
 /* ---------- server ---------- */
-const RETRY_OK={bootstrap:1,getCatalog:1,listDates:1,listPrixod:1,getFarq:1}; // addPrixod — navbat o'zi qayta yuboradi
+const RETRY_OK={bootstrap:1,getCatalog:1,listDates:1,listPrixod:1,getFarq:1,getRecent:1}; // addPrixod — navbat o'zi qayta yuboradi
 const SLOW={addPrixod:1,updatePrixod:1,deletePrixod:1}; // yozish og'ir faylda uzoq davom etishi mumkin
 async function api(fn,...args){try{return await api1(fn,args)}catch(e){if(!e.net||!RETRY_OK[fn])throw e;await new Promise(r=>setTimeout(r,1500));return api1(fn,args)}}
 async function api1(fn,args){
@@ -410,12 +429,12 @@ function enrich(r){if(r.art&&r.pcs!=='')return r;const f=look(r.code);if(f)retur
 
 /* ---------- ekranlar ---------- */
 const stack=[];
-function show(id,push){['home','day','formView','farq','farqDay'].forEach(s=>$('#'+s).classList.toggle('hidden',s!==id));if(push){stack.push(id);history.pushState({s:id},'')}window.scrollTo(0,0)}
+function show(id,push){['home','day','formView','farq','farqDay','recent'].forEach(s=>$('#'+s).classList.toggle('hidden',s!==id));if(push){stack.push(id);history.pushState({s:id},'')}window.scrollTo(0,0)}
 function back(){if(stack.length>1)history.back();else show('home')}
 window.addEventListener('popstate',()=>{
   if(!$('#scan').classList.contains('hidden')){closeScan();history.pushState({},'');return}
   if(!$('#pick').classList.contains('hidden')){closePick();history.pushState({},'');return}
-  stack.pop();const p=stack[stack.length-1]||'home';show(p);if(p==='home')renderHome();else if(p==='day')renderRows();else if(p==='farq')renderFarq();
+  stack.pop();const p=stack[stack.length-1]||'home';show(p);if(p==='home')renderHome();else if(p==='day')renderRows();else if(p==='farq')renderFarq();else if(p==='recent')loadRecent();
 });
 document.querySelectorAll('[data-back]').forEach(b=>b.onclick=back);
 
@@ -600,6 +619,42 @@ $('#fDel').onclick=async()=>{
 };
 $('#fab').onclick=()=>openForm(null);$('#fab2').onclick=()=>openForm(null);
 
+/* ---------- oxirgi kiritilganlar (kiritilgan vaqti bo'yicha) ---------- */
+let RC=store.get('recent2',null),rcLoading=false,rcErr='';
+function openRecent(){show('recent',true);renderRecent2();loadRecent()}
+async function loadRecent(){
+  if(rcLoading)return;rcLoading=true;rcErr='';$('#rcSync').classList.add('spin');
+  try{RC=await api('getRecent',80);store.set('recent2',RC)}
+  catch(e){if(e.pin){logout(e.message);return}rcErr=e.message;toast(e.message)}
+  finally{rcLoading=false;$('#rcSync').classList.remove('spin');if(!$('#recent').classList.contains('hidden'))renderRecent2()}
+}
+function rcItem(r,pend){
+  r=enrich(r);const u=unit(r.code),ts=r.ts||'',td=ts.slice(0,10),tm=ts.slice(11,16),other=td&&r.date!==td;
+  const p=dparts(td||today());
+  const st=pend?(pend.status==='err'?`<span class="pend err">Saqlanmadi</span> `:'<span class="pend">Yuborilmoqda…</span> '):'';
+  return `<button class="row pr ${esc(r.tur)}" ${pend?`data-p="${pend.id}"`:`data-row="${r.row}"`}>
+    <div class="tbox"><b class="num">${tm||'—'}</b><span>${td?(td===today()?'bugun':p.d+' '+MO[p.m]):''}</span></div>
+    <div class="grow"><div class="t">Арт. ${esc(r.art||'?')}<span class="tg ${esc(r.tur)}">${esc(r.tur)}</span><span class="tg sk">${esc(r.sklad)}</span></div>
+      <div class="s">${st}${esc(r.name||r.code)}${r.comment?' · <i>'+esc(r.comment)+'</i>':''}</div>
+      <span class="wd ${other?'other':''}">${other?'⚠ '+dmy(r.date)+' sanaga':dmy(r.date)}</span></div>
+    <div class="rt"><b class="num">${fmt(r.pcs)}</b><span class="num">${fmt(r.qty)} ${u.short}</span></div></button>`;
+}
+function renderRecent2(){
+  const box=$('#rcList');
+  const pend=OUT.slice().reverse().map(x=>{const d=new Date(x.t||Date.now());d.setMinutes(d.getMinutes()-d.getTimezoneOffset());
+    return rcItem({...x.st,art:x.info.art,name:x.info.name,pcs:x.info.pcs,ts:d.toISOString().slice(0,16).replace('T',' ')},x)});
+  if(!RC){box.innerHTML=rcErr?`<div class="empty" style="color:var(--danger)">Yuklanmadi: ${esc(rcErr)}</div>`:'<div class="list" style="margin-top:12px"><div class="skel"></div><div class="skel"></div></div>';return}
+  const groups={};RC.forEach(r=>{const d=(r.ts||'').slice(0,10)||'—';(groups[d]=groups[d]||[]).push(r)});
+  let html=pend.length?`<div class="sec"><span>Yuborilmoqda</span></div><div class="list">${pend.join('')}</div>`:'';
+  Object.keys(groups).forEach(d=>{const r=rel(d);
+    html+=`<div class="sec"><span>${d==='—'?'Vaqti noma\'lum':(r?r+' · ':'')+longDate(d)}</span><span>${groups[d].length} ta</span></div><div class="list">${groups[d].map(x=>rcItem(x)).join('')}</div>`});
+  box.innerHTML=html||'<div class="empty">Hali prixod yo\'q</div>';
+}
+$('#rcList').onclick=e=>{const b=e.target.closest('.row');if(!b)return;
+  if(b.dataset.p){toast('Hali yuborilmoqda — biroz kuting');return}
+  const r=(RC||[]).find(x=>x.row===Number(b.dataset.row));if(r){DAY={date:'',search:true};ROWS=RC;openForm(r)}};
+$('#rcSync').onclick=loadRecent;$('#hRecent').onclick=openRecent;
+
 /* ---------- sklad ↔ sborka farqi ---------- */
 let FQ=store.get('farq',null),FQT=store.get('farqType','Zborka'),fqLoading=false,fqErr='';
 /* Farqi yopilgan qatorlarni tashlab yuborish: eskidan yangiga qo'shib boramiz, yig'indi oxirgi marta 0 bo'lgan joygacha — yopilgan */
@@ -710,7 +765,7 @@ function startApp(){
   const c=store.get('cat',null);if(c)setCat(c);
   show('home');renderHome();refreshDates(true);flushOut();
 }
-function logout(msg){PIN='';store.set('pin',null);['home','day','formView','farq','farqDay'].forEach(s=>$('#'+s).classList.add('hidden'));
+function logout(msg){PIN='';store.set('pin',null);['home','day','formView','farq','farqDay','recent'].forEach(s=>$('#'+s).classList.add('hidden'));
   $('#pinView').classList.remove('hidden');$('#pinErr').textContent=msg||''}
 async function login(){
   const pin=$('#pinIn').value.trim();if(!pin)return;PIN=pin;const b=$('#pinBtn');b.disabled=true;b.textContent='Tekshirilmoqda…';$('#pinErr').textContent='';
